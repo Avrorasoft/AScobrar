@@ -167,6 +167,123 @@ class _SettingsPanelState extends State<SettingsPanel> {
     );
   }
 
+  Future<void> _changePasswordForUser(UserRow user) async {
+    String newPass = '';
+    String confirmPass = '';
+    String? err;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: AppTheme.bgCard,
+          title: Text('Cambiar contraseña — ${user['usuario_login']}'),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  obscureText: true,
+                  onChanged: (v) => newPass = v,
+                  decoration: const InputDecoration(labelText: 'Nueva contraseña', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  obscureText: true,
+                  onChanged: (v) => confirmPass = v,
+                  decoration: const InputDecoration(labelText: 'Confirmar nueva contraseña', border: OutlineInputBorder()),
+                ),
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(err!, style: const TextStyle(color: AppTheme.accentFuchsia, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx, false);
+              },
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentCyan, foregroundColor: Colors.black),
+              onPressed: () async {
+                final p1 = newPass.trim();
+                final p2 = confirmPass.trim();
+                if (p1.length < 4) {
+                  setLocal(() => err = 'Mínimo 4 caracteres.');
+                  return;
+                }
+                if (p1 != p2) {
+                  setLocal(() => err = 'Las contraseñas no coinciden.');
+                  return;
+                }
+                FocusManager.instance.primaryFocus?.unfocus();
+                final hash = sha256.convert(utf8.encode(p1)).toString();
+                await AppDatabase.instance.updateUserPassword(
+                  userId: user['id'] as int,
+                  newPasswordHash: hash,
+                  clearMustChange: true,
+                );
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              },
+              child: const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (ok == true && mounted) {
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Contraseña actualizada para ${user['usuario_login']}.')),
+      );
+    }
+  }
+
+  Future<bool> _confirmAndDeleteUser(UserRow user) async {
+    final login = (user['usuario_login'] as String? ?? '').toLowerCase();
+    if (login == 'admin') return false;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.bgCard,
+        title: const Text('Eliminar usuario', style: TextStyle(color: AppTheme.accentFuchsia)),
+        content: Text(
+          '¿Seguro que deseas eliminar a "${user['nombre_completo']}" (${user['usuario_login']})? Sus préstamos asignados quedarán sin cobrador.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentFuchsia, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      await AppDatabase.instance.deleteUserById(user['id'] as int);
+      await _loadAll();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Usuario ${user['usuario_login']} eliminado.')),
+        );
+      }
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _showUsersDialog() async {
     final nameCtrl = TextEditingController();
     final passCtrl = TextEditingController();
@@ -179,7 +296,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
           backgroundColor: AppTheme.bgCard,
           title: const Text('Usuarios, Cobradores y Contraseñas'),
           content: SizedBox(
-            width: 520,
+            width: 560,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -192,7 +309,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                   TextField(
                     controller: passCtrl,
                     obscureText: true,
-                    decoration: const InputDecoration(labelText: 'Contraseña'),
+                    decoration: const InputDecoration(labelText: 'Contraseña inicial (la cambiará en su primer inicio)'),
                   ),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
@@ -222,6 +339,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           'pin_hash': null,
                           'rol': selectedRole,
                           'activo': 1,
+                          'debe_cambiar_password': 1,
                           'creado_en': now,
                           'actualizado_en': now,
                         });
@@ -236,26 +354,55 @@ class _SettingsPanelState extends State<SettingsPanel> {
                   ),
                   const Divider(height: 24),
                   ..._users.map(
-                    (u) => ListTile(
-                      dense: true,
-                      leading: Icon(
-                        u['rol'] == AppConstants.roleAdminPc ? Icons.admin_panel_settings : Icons.badge,
-                        color: u['rol'] == AppConstants.roleAdminPc ? AppTheme.accentCyan : AppTheme.accentYellow,
-                      ),
-                      title: Text('${u['nombre_completo']} (${u['usuario_login']})'),
-                      subtitle: Text('Rol: ${u['rol']}'),
-                    ),
+                    (u) {
+                      final isRootAdmin = (u['usuario_login'] as String? ?? '').toLowerCase() == 'admin';
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(
+                          u['rol'] == AppConstants.roleAdminPc ? Icons.admin_panel_settings : Icons.badge,
+                          color: u['rol'] == AppConstants.roleAdminPc ? AppTheme.accentCyan : AppTheme.accentYellow,
+                        ),
+                        title: Text('${u['nombre_completo']} (${u['usuario_login']})'),
+                        subtitle: Text('Rol: ${u['rol']}${isRootAdmin ? " · Protegido" : ""}'),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Cambiar contraseña',
+                              icon: const Icon(Icons.lock_reset, color: AppTheme.accentYellow, size: 20),
+                              onPressed: () => _changePasswordForUser(u),
+                            ),
+                            if (!isRootAdmin)
+                              IconButton(
+                                tooltip: 'Eliminar usuario',
+                                icon: const Icon(Icons.delete_outline, color: AppTheme.accentFuchsia, size: 20),
+                                onPressed: () async {
+                                  final deleted = await _confirmAndDeleteUser(u);
+                                  if (deleted) setLocal(() {});
+                                },
+                              ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
+            TextButton(
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx);
+              },
+              child: const Text('Cerrar'),
+            ),
           ],
         ),
       ),
     );
+    await Future.delayed(const Duration(milliseconds: 220));
     nameCtrl.dispose();
     passCtrl.dispose();
   }
@@ -299,10 +446,17 @@ class _SettingsPanelState extends State<SettingsPanel> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            TextButton(
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx, false);
+              },
+              child: const Text('Cancelar'),
+            ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentCyan, foregroundColor: Colors.black),
               onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
                 _papelMm = tempPapel;
                 Navigator.pop(ctx, true);
               },
@@ -313,12 +467,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
       ),
     );
     if (ok == true) {
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted) return;
       await _saveBusinessConfig();
     }
   }
 
   Future<void> _factoryResetDialog() async {
-    final confirmCtrl = TextEditingController();
+    String confirmText = '';
     bool keepConfig = true;
     bool deleteClients = false;
 
@@ -334,7 +490,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'Borra préstamos, cuotas, pagos, comprobantes, gastos de contabilidad y solicitudes. La licencia ASserial y el Administrador se conservan.',
+                  'Borra préstamos, cuotas, pagos, comprobantes, gastos, solicitudes y todos los usuarios creados. Solo permanecen la licencia ASserial y el usuario admin.',
                 ),
                 const SizedBox(height: 8),
                 CheckboxListTile(
@@ -353,25 +509,36 @@ class _SettingsPanelState extends State<SettingsPanel> {
                   title: const Text('Conservar datos del negocio e impresora'),
                 ),
                 TextField(
-                  controller: confirmCtrl,
+                  onChanged: (v) => confirmText = v,
                   decoration: const InputDecoration(labelText: 'Escribe RESETEAR para confirmar'),
                 ),
               ],
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            TextButton(
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx, false);
+              },
+              child: const Text('Cancelar'),
+            ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentFuchsia, foregroundColor: Colors.white),
-              onPressed: () => Navigator.pop(ctx, confirmCtrl.text.trim() == 'RESETEAR'),
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx, confirmText.trim().toUpperCase() == 'RESETEAR');
+              },
               child: const Text('Ejecutar reseteo'),
             ),
           ],
         ),
       ),
     );
-    confirmCtrl.dispose();
+
     if (ok == true) {
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted) return;
       await AppDatabase.instance.resetFactoryOperationalData(
         keepConfig: keepConfig,
         deleteClients: deleteClients,
@@ -383,8 +550,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
         SnackBar(
           content: Text(
             deleteClients
-                ? 'Reseteo completo ejecutado (incluyendo clientes).'
-                : 'Reseteo ejecutado (base de datos de clientes conservada).',
+                ? 'Reseteo completo ejecutado (usuarios creados y clientes eliminados; solo queda admin).'
+                : 'Reseteo ejecutado (usuarios creados eliminados; clientes y admin conservados).',
           ),
         ),
       );
@@ -606,7 +773,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       ),
                       SizedBox(height: 4),
                       Text(
-                        'Crea cobradores o administradores, controla privilegios estrictos y gestiona contraseñas de acceso.',
+                        'Crea, elimina (excepto admin) o cambia contraseñas de cobradores y administradores.',
                         style: TextStyle(color: Colors.white70, fontSize: 12.5),
                       ),
                     ],
@@ -648,7 +815,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       ),
                       SizedBox(height: 4),
                       Text(
-                        'Limpia operaciones y elige si deseas borrar también la base de datos de clientes. Conserva tu licencia ASserial.',
+                        'Limpia operaciones y usuarios creados (solo queda admin). Elige si deseas borrar también la base de datos de clientes.',
                         style: TextStyle(color: Colors.white70, fontSize: 12.5),
                       ),
                     ],

@@ -101,6 +101,12 @@ class AppDatabase {
     if (!loanColNames.contains('cobrador_id')) {
       await db.execute('ALTER TABLE prestamos ADD COLUMN cobrador_id INTEGER');
     }
+
+    final userCols = await db.rawQuery('PRAGMA table_info(usuarios)');
+    final userColNames = userCols.map((c) => c['name'] as String).toSet();
+    if (!userColNames.contains('debe_cambiar_password')) {
+      await db.execute('ALTER TABLE usuarios ADD COLUMN debe_cambiar_password INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -141,6 +147,7 @@ class AppDatabase {
         pin_hash TEXT,
         rol TEXT NOT NULL,
         activo INTEGER NOT NULL DEFAULT 1,
+        debe_cambiar_password INTEGER NOT NULL DEFAULT 0,
         creado_en TEXT NOT NULL,
         actualizado_en TEXT NOT NULL
       );
@@ -351,9 +358,51 @@ class AppDatabase {
       'pin_hash': null,
       'rol': AppConstants.roleAdminPc,
       'activo': 1,
+      'debe_cambiar_password': 0,
       'creado_en': ahora,
       'actualizado_en': ahora,
     });
+  }
+
+  Future<void> deleteUserById(int userId) async {
+    final db = await database;
+    final rows = await db.query(
+      'usuarios',
+      columns: ['id', 'usuario_login'],
+      where: 'id = ?',
+      whereArgs: [userId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    final login = (rows.first['usuario_login'] as String? ?? '').trim().toLowerCase();
+    if (login == 'admin') {
+      throw StateError('El usuario admin nunca puede ser eliminado.');
+    }
+
+    await db.transaction((txn) async {
+      await txn.update('prestamos', {'cobrador_id': null}, where: 'cobrador_id = ?', whereArgs: [userId]);
+      await txn.update('rutas', {'cobrador_id': null}, where: 'cobrador_id = ?', whereArgs: [userId]);
+      await txn.delete('usuarios', where: 'id = ?', whereArgs: [userId]);
+    });
+  }
+
+  Future<void> updateUserPassword({
+    required int userId,
+    required String newPasswordHash,
+    bool clearMustChange = true,
+  }) async {
+    final db = await database;
+    final now = DateTime.now().toUtc().toIso8601String();
+    await db.update(
+      'usuarios',
+      {
+        'password_hash': newPasswordHash,
+        if (clearMustChange) 'debe_cambiar_password': 0,
+        'actualizado_en': now,
+      },
+      where: 'id = ?',
+      whereArgs: [userId],
+    );
   }
 
   Future<void> resetFactoryOperationalData({
@@ -378,6 +427,9 @@ class AppDatabase {
         await txn.update('clientes', {'ruta_id': null});
         await txn.delete('rutas');
       }
+
+      // Eliminar todos los usuarios creados; solo permanece admin
+      await txn.delete('usuarios', where: "LOWER(usuario_login) != 'admin'");
 
       final seqTables = <String>[
         'comprobantes',

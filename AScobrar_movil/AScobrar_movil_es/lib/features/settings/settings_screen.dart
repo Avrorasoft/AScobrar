@@ -161,6 +161,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
       'pin_hash': null,
       'rol': _newRole,
       'activo': 1,
+      'debe_cambiar_password': 1,
       'creado_en': now,
       'actualizado_en': now,
     });
@@ -169,8 +170,122 @@ class _SettingsPanelState extends State<SettingsPanel> {
     await _loadSettings();
   }
 
+  Future<void> _changePasswordForUser(UserRow user) async {
+    String newPass = '';
+    String confirmPass = '';
+    String? err;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: AppTheme.bgCard,
+          title: Text('Cambiar contraseña — ${user['usuario_login']}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  obscureText: true,
+                  onChanged: (v) => newPass = v,
+                  decoration: const InputDecoration(labelText: 'Nueva contraseña', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  obscureText: true,
+                  onChanged: (v) => confirmPass = v,
+                  decoration: const InputDecoration(labelText: 'Confirmar nueva contraseña', border: OutlineInputBorder()),
+                ),
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(err!, style: const TextStyle(color: AppTheme.accentFuchsia, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx, false);
+              },
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentCyan, foregroundColor: Colors.black),
+              onPressed: () async {
+                final p1 = newPass.trim();
+                final p2 = confirmPass.trim();
+                if (p1.length < 4) {
+                  setLocal(() => err = 'Mínimo 4 caracteres.');
+                  return;
+                }
+                if (p1 != p2) {
+                  setLocal(() => err = 'Las contraseñas no coinciden.');
+                  return;
+                }
+                FocusManager.instance.primaryFocus?.unfocus();
+                final hash = sha256.convert(utf8.encode(p1)).toString();
+                await AppDatabase.instance.updateUserPassword(
+                  userId: user['id'] as int,
+                  newPasswordHash: hash,
+                  clearMustChange: true,
+                );
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              },
+              child: const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (ok == true && mounted) {
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Contraseña actualizada para ${user['usuario_login']}.')),
+      );
+    }
+  }
+
+  Future<void> _confirmAndDeleteUser(UserRow user) async {
+    final login = (user['usuario_login'] as String? ?? '').toLowerCase();
+    if (login == 'admin') return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.bgCard,
+        title: const Text('Eliminar usuario', style: TextStyle(color: AppTheme.accentFuchsia)),
+        content: Text(
+          '¿Seguro que deseas eliminar a "${user['nombre_completo']}" (${user['usuario_login']})? Sus préstamos asignados quedarán sin cobrador.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentFuchsia, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      await AppDatabase.instance.deleteUserById(user['id'] as int);
+      await _loadSettings();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Usuario ${user['usuario_login']} eliminado.')),
+        );
+      }
+    }
+  }
+
   Future<void> _factoryResetDialog() async {
-    final confirmCtrl = TextEditingController();
+    String confirmText = '';
     bool keepConfig = true;
     bool deleteClients = false;
 
@@ -184,7 +299,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Borra préstamos, cuotas, pagos, comprobantes, gastos y solicitudes. Las licencias ASserial se conservan.'),
+                const Text(
+                  'Borra préstamos, cuotas, pagos, comprobantes, gastos, solicitudes y todos los usuarios creados. Solo permanecen las licencias ASserial y el usuario admin.',
+                ),
                 CheckboxListTile(
                   value: deleteClients,
                   activeColor: AppTheme.accentFuchsia,
@@ -201,25 +318,36 @@ class _SettingsPanelState extends State<SettingsPanel> {
                   title: const Text('Conservar datos del negocio e impresora BT'),
                 ),
                 TextField(
-                  controller: confirmCtrl,
+                  onChanged: (v) => confirmText = v,
                   decoration: const InputDecoration(labelText: 'Escribe RESETEAR para confirmar'),
                 ),
               ],
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            TextButton(
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx, false);
+              },
+              child: const Text('Cancelar'),
+            ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentFuchsia, foregroundColor: Colors.white),
-              onPressed: () => Navigator.pop(ctx, confirmCtrl.text.trim() == 'RESETEAR'),
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Navigator.pop(ctx, confirmText.trim().toUpperCase() == 'RESETEAR');
+              },
               child: const Text('Ejecutar reseteo'),
             ),
           ],
         ),
       ),
     );
-    confirmCtrl.dispose();
+
     if (ok == true) {
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted) return;
       await AppDatabase.instance.resetFactoryOperationalData(
         keepConfig: keepConfig,
         deleteClients: deleteClients,
@@ -231,8 +359,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
         SnackBar(
           content: Text(
             deleteClients
-                ? 'Reseteo completo ejecutado (incluyendo clientes).'
-                : 'Reseteo ejecutado (clientes conservados).',
+                ? 'Reseteo completo ejecutado (usuarios creados y clientes eliminados; solo queda admin).'
+                : 'Reseteo ejecutado (usuarios creados eliminados; clientes y admin conservados).',
           ),
         ),
       );
@@ -336,7 +464,11 @@ class _SettingsPanelState extends State<SettingsPanel> {
               child: Column(
                 children: [
                   TextField(controller: _newUserCtrl, decoration: const InputDecoration(labelText: 'Nombre / usuario')),
-                  TextField(controller: _newPassCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Contraseña')),
+                  TextField(
+                    controller: _newPassCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(labelText: 'Contraseña inicial (la cambiará en su primer inicio)'),
+                  ),
                   DropdownButton<String>(
                     isExpanded: true,
                     value: _newRole,
@@ -347,11 +479,31 @@ class _SettingsPanelState extends State<SettingsPanel> {
                     onChanged: (v) => setState(() => _newRole = v ?? AppConstants.roleCobrador),
                   ),
                   ElevatedButton(onPressed: _addUser, child: const Text('Agregar usuario')),
-                  ..._users.map((u) => ListTile(
-                        dense: true,
-                        title: Text('${u['nombre_completo']} (${u['usuario_login']})'),
-                        subtitle: Text('Rol: ${u['rol']}'),
-                      )),
+                  const Divider(height: 20),
+                  ..._users.map((u) {
+                    final isRootAdmin = (u['usuario_login'] as String? ?? '').toLowerCase() == 'admin';
+                    return ListTile(
+                      dense: true,
+                      title: Text('${u['nombre_completo']} (${u['usuario_login']})'),
+                      subtitle: Text('Rol: ${u['rol']}${isRootAdmin ? " · Protegido" : ""}'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Cambiar contraseña',
+                            icon: const Icon(Icons.lock_reset, color: AppTheme.accentYellow, size: 20),
+                            onPressed: () => _changePasswordForUser(u),
+                          ),
+                          if (!isRootAdmin)
+                            IconButton(
+                              tooltip: 'Eliminar usuario',
+                              icon: const Icon(Icons.delete_outline, color: AppTheme.accentFuchsia, size: 20),
+                              onPressed: () => _confirmAndDeleteUser(u),
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
                 ],
               ),
             ),
@@ -402,7 +554,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
           child: ListTile(
             leading: const Icon(Icons.restore, color: AppTheme.accentFuchsia),
             title: const Text('Resetear a fábrica'),
-            subtitle: const Text('Incluye casilla opcional para borrar clientes'),
+            subtitle: const Text('Borra operaciones y usuarios creados (solo queda admin)'),
             onTap: _factoryResetDialog,
           ),
         ),
